@@ -1,6 +1,22 @@
 import React from 'react';
 import { AlertCircle, RotateCcw, X } from 'lucide-react';
 
+const CODE_CONTEXT = {
+  AI_CONFIG_ERROR: 'Missing API configuration',
+  AI_TIMEOUT: 'Gemini request timed out',
+  TIMEOUT: 'Request timed out',
+  AI_RATE_LIMITED: 'Rate limit exceeded',
+  RATE_LIMIT_EXCEEDED: 'Rate limit exceeded',
+  SESSION_EXPIRED: 'Session expired',
+  SESSION_FORBIDDEN: 'Session access denied',
+  SESSION_NOT_FOUND: 'Session not found',
+  NOT_FOUND: 'Not found',
+  VALIDATION_ERROR: 'Invalid request',
+  BAD_REQUEST: 'Invalid request',
+  AI_ERROR: 'Backend AI failure',
+  UPSTREAM_UNAVAILABLE: 'Backend unreachable',
+};
+
 const STATUS_CONTEXT = {
   400: 'Invalid request',
   403: 'Session forbidden',
@@ -14,11 +30,18 @@ const STATUS_CONTEXT = {
   504: 'Request timed out',
 };
 
-export function InlineErrorBanner({ error, onRetry, onDismiss }) {
+export function InlineErrorBanner({
+  error,
+  onRetry,
+  retryLabel = 'Try again',
+  onDismiss,
+}) {
   if (!error) return null;
 
   const statusLabel = error.status ? `HTTP ${error.status}` : 'Request failed';
-  const contextLabel = error.status ? STATUS_CONTEXT[error.status] || 'Error' : 'Error';
+  const contextLabel =
+    (error.code && CODE_CONTEXT[error.code]) ||
+    (error.status ? STATUS_CONTEXT[error.status] || 'Error' : 'Error');
 
   return (
     <div
@@ -50,7 +73,7 @@ export function InlineErrorBanner({ error, onRetry, onDismiss }) {
               className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-ink underline decoration-rule-strong underline-offset-4 transition-colors hover:decoration-ink"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              Try again
+              {retryLabel}
             </button>
           )}
         </div>

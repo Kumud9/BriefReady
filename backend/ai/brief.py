@@ -2,7 +2,10 @@ import re
 
 from ai.evidence import verify_evidence
 from ai.schemas import (
+    AcceptanceCriterionItem,
+    AssumptionRiskItem,
     ChecklistItem,
+    ChecklistSection,
     ClarificationAnswerRecord,
     ClarificationEvidence,
     ClarificationQuestionItem,
@@ -36,6 +39,22 @@ _CHECKLIST_CATEGORIES = {
     "integration",
     "design",
     "technology",
+    "constraint",
+}
+
+_CHECKLIST_SECTION_BY_CATEGORY: dict[str, ChecklistSection] = {
+    "deliverable": "deliverables",
+    "feature": "functional_requirements",
+    "integration": "functional_requirements",
+    "design": "functional_requirements",
+    "technology": "technical_constraints",
+    "constraint": "technical_constraints",
+}
+
+_PRIORITY_LABEL_BY_LEVEL: dict[PriorityLevel, str] = {
+    "high": "P1: Blocks important project decisions or development.",
+    "medium": "P2: Influences implementation, scope or delivery.",
+    "low": "P3: Optional preferences or lower-impact details.",
 }
 
 _TOPIC_BY_CATEGORY: dict[str, str] = {
@@ -731,6 +750,252 @@ def _build_project_objectives(
     return objectives
 
 
+def _build_priority_reason(
+    priority: PriorityLevel,
+    topic: str,
+    linked_name: str,
+    linked_type: str,
+) -> tuple[str, str]:
+    standard_label = _PRIORITY_LABEL_BY_LEVEL[priority]
+    if priority == "high":
+        reason = (
+            f"Assigned P1 because '{linked_name}' ({topic}) directly affects core scope, "
+            "schedule feasibility, or technical commitments before implementation can proceed."
+        )
+    elif priority == "medium":
+        reason = (
+            f"Assigned P2 because clarifying '{linked_name}' ({topic}) shapes "
+            "implementation details, user workflows, or delivery expectations."
+        )
+    else:
+        reason = (
+            f"Assigned P3 because '{linked_name}' ({topic}) covers optional preferences "
+            "or lower-impact refinements."
+        )
+    if linked_type == "missing_information" and priority == "high":
+        reason = (
+            f"Assigned P1 because missing information for '{linked_name}' ({topic}) "
+            "blocks project planning or technical implementation."
+        )
+    return standard_label, reason
+
+
+def _generate_proposed_acceptance_criteria(
+    confirmed_reqs: list[ConfirmedRequirementItem],
+) -> list[AcceptanceCriterionItem]:
+    """Derive specific, testable proposed acceptance criteria strictly from confirmed requirements."""
+    criteria: list[AcceptanceCriterionItem] = []
+    seen_texts: set[str] = set()
+    counter = 0
+
+    def _add(req: ConfirmedRequirementItem, text: str) -> None:
+        nonlocal counter
+        key = _normalize_key(text)
+        if key in seen_texts:
+            return
+        seen_texts.add(key)
+        counter += 1
+        criteria.append(
+            AcceptanceCriterionItem(
+                id=f"ac-{counter}",
+                criterion=text,
+                requirement_id=req.id,
+                requirement_name=req.name,
+                category=req.category,
+                evidence=list(req.evidence),
+                confirmation_status="proposed",
+                is_confirmed_requirement=False,
+            )
+        )
+
+    def _has_kw(text: str, *keywords: str) -> bool:
+        for kw in keywords:
+            if re.search(rf"\b{re.escape(kw)}\b(?!\.)", text):
+                return True
+        return False
+
+    for req in confirmed_reqs:
+        combined = f"{req.name} {req.description}".lower()
+        matched_specific = False
+
+        if _has_kw(combined, "contact form", "inquiry form", "lead form", "feedback form"):
+            matched_specific = True
+            _add(req, "Required fields on the contact form are validated before submission.")
+            _add(req, "Invalid email addresses are rejected with a clear validation error.")
+            _add(req, "Successful form submission displays a confirmation message to the user.")
+
+        if _has_kw(combined, "login", "sign in", "sign-in", "signup", "sign up", "authentication", "user account", "auth"):
+            matched_specific = True
+            _add(req, "Users can authenticate with valid credentials and receive clear validation errors for invalid input.")
+            _add(req, "Protected endpoints and views reject unauthenticated access.")
+
+        if req.category != "design" and _has_kw(combined, "payment", "payments", "checkout", "stripe", "paypal", "billing", "subscription"):
+            matched_specific = True
+            _add(req, "Checkout validates payment details and records transaction outcome before confirming completion.")
+            _add(req, "Failed or cancelled payment attempts display an error message without finalizing an order.")
+
+        if _has_kw(combined, "e-commerce", "ecommerce", "online store", "shopping cart", "cart", "product catalog"):
+            matched_specific = True
+            _add(req, "Product listings display item details and allow adding or removing items in the cart.")
+            _add(req, "Cart totals recalculate accurately when item quantities change.")
+
+        if _has_kw(combined, "reminder", "reminders", "notification", "notifications", "alert", "alerts"):
+            matched_specific = True
+            _add(req, f"Triggered notifications for '{req.name}' are delivered via the confirmed channel(s).")
+
+        if _has_kw(combined, "booking", "appointment", "appointments", "reservation", "reservations", "scheduling"):
+            matched_specific = True
+            _add(req, "Booking flow prevents double-booking of unavailable slots and confirms successful reservations.")
+
+        if _has_kw(combined, "search", "filter", "filtering", "dashboard", "analytics", "reporting"):
+            matched_specific = True
+            _add(req, f"'{req.name}' returns accurate results matching the applied query or filter criteria.")
+
+        if _has_kw(combined, "mobile app", "ios", "android", "mobile-friendly", "responsive"):
+            matched_specific = True
+            _add(req, "Core screens and interactive controls remain usable without horizontal overflow on target mobile viewports.")
+
+        if not matched_specific:
+            if req.category == "deliverable":
+                _add(req, f"Confirmed workflows for '{req.name}' load without runtime errors and match the agreed scope.")
+            elif req.category == "integration":
+                _add(req, f"'{req.name}' completes end-to-end data exchange and handles upstream errors gracefully.")
+            elif req.category == "technology":
+                _add(req, f"Implementation uses confirmed technology '{req.name}' as specified.")
+            elif req.category == "constraint":
+                _add(req, f"System behavior verifies compliance with stated constraint: {req.description.rstrip('.')}.")
+            else:
+                _add(req, f"'{req.name}' functions as described ({req.description.rstrip('.')}) and handles invalid input cleanly.")
+
+    return criteria
+
+
+def _generate_assumptions_and_risks(
+    confirmed_reqs: list[ConfirmedRequirementItem],
+    unclear_reqs: list[UnclearRequirementItem],
+    missing_items: list[MissingInformationItem],
+) -> list[AssumptionRiskItem]:
+    """Build grounded Assumptions & Risks from actual ambiguities and missing gaps without promoting assumptions."""
+    entries: list[AssumptionRiskItem] = []
+    seen_descriptions: set[str] = set()
+    counter = 0
+
+    def _add(
+        kind: str,
+        description: str,
+        source_reason: str,
+        impact: str,
+        action: str,
+        status: str,
+        linked_id: str | None = None,
+        linked_name: str | None = None,
+        evidence: list[Evidence] | None = None,
+    ) -> None:
+        nonlocal counter
+        key = _normalize_key(description)
+        if key in seen_descriptions:
+            return
+        seen_descriptions.add(key)
+        counter += 1
+        entries.append(
+            AssumptionRiskItem(
+                id=f"ar-{counter}",
+                kind=kind,
+                description=description,
+                supporting_source_or_reason=source_reason,
+                potential_impact=impact,
+                recommended_action=action,
+                confirmation_status=status,
+                linked_item_id=linked_id,
+                linked_item_name=linked_name,
+                evidence=list(evidence or []),
+            )
+        )
+
+    for missing in missing_items:
+        if missing.category == "deadline":
+            quote_note = (
+                f"Original phrase '{missing.evidence[0].quote}' has no concrete date."
+                if missing.evidence
+                else "No target delivery date was stated in the client request."
+            )
+            _add(
+                kind="risk",
+                description="Delivery schedule is unconfirmed; milestone pacing and launch feasibility cannot be guaranteed.",
+                source_reason=quote_note,
+                impact="Scope or staffing expectations may conflict with the client's real deadline.",
+                action=missing.clarification_question or "Confirm a concrete target launch date before committing schedule.",
+                status="needs_clarification",
+                linked_id=missing.id,
+                linked_name=missing.field_name,
+                evidence=missing.evidence,
+            )
+        elif missing.category == "budget":
+            _add(
+                kind="risk",
+                description="Project budget range and commercial constraints are unspecified.",
+                source_reason="No budget cap or pricing expectation was included in the request.",
+                impact="Recommended architecture, third-party tools, or custom scope may exceed available budget.",
+                action=missing.clarification_question or "Confirm target budget range before finalizing solution scope.",
+                status="needs_clarification",
+                linked_id=missing.id,
+                linked_name=missing.field_name,
+                evidence=missing.evidence,
+            )
+        elif missing.category in {"scope", "feature", "integration", "acceptance_criteria"}:
+            _add(
+                kind="risk",
+                description=f"Missing decision on '{missing.field_name}': {missing.description}",
+                source_reason="Identified as missing from the original request or requirement details.",
+                impact="Effort estimates and implementation boundaries remain incomplete until decided.",
+                action=missing.clarification_question or f"Clarify '{missing.field_name}' with the client.",
+                status="needs_clarification",
+                linked_id=missing.id,
+                linked_name=missing.field_name,
+                evidence=missing.evidence,
+            )
+        elif missing.category in {"content", "maintenance", "roles", "audience"}:
+            _add(
+                kind="assumption",
+                description=f"Unconfirmed planning assumption regarding '{missing.field_name}': {missing.description}",
+                source_reason=f"Not specified in the client request ({missing.category}).",
+                impact="Responsibility gaps or rework could delay review and launch handoff.",
+                action=missing.clarification_question or f"Confirm ownership and expectations for '{missing.field_name}'.",
+                status="unconfirmed",
+                linked_id=missing.id,
+                linked_name=missing.field_name,
+                evidence=missing.evidence,
+            )
+
+    for unclear in unclear_reqs:
+        quote = unclear.original_evidence[0].quote if unclear.original_evidence else unclear.name
+        _add(
+            kind="risk",
+            description=f"Ambiguous requirement '{unclear.name}': {unclear.what_remains_unclear}",
+            source_reason=f"Original request wording: \"{quote}\".",
+            impact="Implementation choices may diverge from client expectations and cause rework.",
+            action=unclear.suggested_question or f"Confirm exact expectations for '{unclear.name}' before development.",
+            status="needs_clarification",
+            linked_id=unclear.id,
+            linked_name=unclear.name,
+            evidence=unclear.original_evidence,
+        )
+
+    if confirmed_reqs and not any(r.category == "technology" for r in confirmed_reqs):
+        has_tech_missing = any(m.category == "technology" for m in missing_items)
+        if has_tech_missing:
+            _add(
+                kind="assumption",
+                description="Technology stack is not yet confirmed; architecture choices remain provisional.",
+                source_reason="No technology or platform requirement was confirmed in the request.",
+                impact="Hosting, integrations, and development estimates may change once a stack is chosen.",
+                action="Confirm preferred framework, hosting, or platform constraints before technical setup.",
+                status="unconfirmed",
+            )
+
+    return entries
+
+
 def _build_topic_groups(
     questions: list[ClarificationQuestionItem],
 ) -> list[QuestionTopicGroup]:
@@ -848,12 +1113,20 @@ def generate_project_brief(
         seen_question_keys.add(q_key)
         q_id = _next_question_id(preferred_id)
         used_question_ids.add(q_id)
+        priority_label, priority_reason = _build_priority_reason(
+            priority=priority,
+            topic=topic,
+            linked_name=linked_name,
+            linked_type=linked_type,
+        )
         raw_questions.append(
             ClarificationQuestionItem(
                 id=q_id,
                 topic=topic,
                 question=question_text.strip(),
                 priority=priority,
+                priority_label=priority_label,
+                priority_reason=priority_reason,
                 linked_item_type=linked_type,
                 linked_item_id=linked_id,
                 linked_item_name=linked_name,
@@ -937,6 +1210,9 @@ def generate_project_brief(
                                 requirement_id=req_id,
                                 requirement_name=req.name,
                                 category=req.category,
+                                checklist_section=_CHECKLIST_SECTION_BY_CATEGORY.get(
+                                    req.category, "functional_requirements"
+                                ),
                                 priority=req.priority,
                                 evidence=list(req.evidence),
                                 clarification_evidence=list(
@@ -1198,6 +1474,15 @@ def generate_project_brief(
         pending_confirmation=pending_confirmation,
     )
 
+    proposed_acceptance_criteria = _generate_proposed_acceptance_criteria(
+        confirmed_requirements
+    )
+    assumptions_and_risks = _generate_assumptions_and_risks(
+        confirmed_requirements,
+        unclear_requirements,
+        missing_items,
+    )
+
     return ProjectBrief(
         session_id=session_id,
         project_overview=overview,
@@ -1214,5 +1499,7 @@ def generate_project_brief(
             else (resolved_clarifications or [])
         ),
         deliverables_checklist=checklist,
+        proposed_acceptance_criteria=proposed_acceptance_criteria,
+        assumptions_and_risks=assumptions_and_risks,
         scope_boundaries=scope_boundaries,
     )

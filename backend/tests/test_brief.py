@@ -850,4 +850,220 @@ def test_objectives_describe_broader_purpose_without_combining_feature_names():
     assert "Calendar Export" not in objective_text
 
 
+def test_planning_sections_for_vague_website_mobile_app_and_ecommerce_requests():
+    import pytest
+    from pydantic import ValidationError
+    from ai.schemas import AcceptanceCriterionItem
 
+    # 1. Vague website request: does not invent exclusions, deadlines, or features
+    vague_req = "Build a modern website quickly."
+    vague_analysis = ProjectAnalysis(
+        project_summary="Build a modern website quickly.",
+        requirements=[
+            Requirement(
+                name="Website",
+                description="Build a website.",
+                category="deliverable",
+                status="confirmed",
+                evidence=[Evidence(quote="website")],
+                priority="high",
+            ),
+            Requirement(
+                name="Modern visual design",
+                description="Subjective visual style.",
+                category="design",
+                status="unclear",
+                evidence=[Evidence(quote="modern")],
+                priority="low",
+                clarification_question="What visual references define 'modern' for you?",
+            ),
+        ],
+        missing_information=[
+            MissingInformation(
+                name="Target delivery date",
+                description="Requested quickly without a concrete date.",
+                category="deadline",
+                evidence=[Evidence(quote="quickly")],
+                priority="high",
+                clarification_question="What is the exact target launch date?",
+            ),
+            MissingInformation(
+                name="Budget",
+                description="No budget stated.",
+                category="budget",
+                priority="high",
+                clarification_question="What is your target budget range?",
+            ),
+        ],
+    )
+    vague_brief = generate_project_brief(vague_analysis, original_request=vague_req)
+    assert vague_brief.scope_boundaries.explicit_exclusions == []
+    assert vague_brief.project_timeline.confirmation_source == "unspecified"
+    assert [c.checklist_section for c in vague_brief.deliverables_checklist] == ["deliverables"]
+    assert all(ac.confirmation_status == "proposed" and not ac.is_confirmed_requirement for ac in vague_brief.proposed_acceptance_criteria)
+    assert any(ar.kind == "risk" and "deadline" in ar.supporting_source_or_reason.lower() or "quickly" in ar.supporting_source_or_reason.lower() for ar in vague_brief.assumptions_and_risks)
+    p1_q = next(q for q in vague_brief.clarification_questions if q.priority == "high")
+    p3_q = next(q for q in vague_brief.clarification_questions if q.priority == "low")
+    assert p1_q.priority_label == "P1: Blocks important project decisions or development."
+    assert p1_q.priority_reason
+    assert p3_q.priority_label == "P3: Optional preferences or lower-impact details."
+
+    # 2. Mobile application request: separates deliverables, functional requirements, constraints & acceptance criteria
+    mobile_req = "Build a mobile app for booking appointments with push notifications and offline support."
+    mobile_analysis = ProjectAnalysis(
+        project_summary=mobile_req,
+        requirements=[
+            Requirement(
+                name="Mobile App",
+                description="Cross-platform mobile application.",
+                category="deliverable",
+                status="confirmed",
+                evidence=[Evidence(quote="mobile app")],
+                priority="high",
+            ),
+            Requirement(
+                name="Appointment booking",
+                description="Allow users to book appointments.",
+                category="feature",
+                status="confirmed",
+                evidence=[Evidence(quote="booking appointments")],
+                priority="high",
+            ),
+            Requirement(
+                name="Push notifications",
+                description="Send push notifications for bookings.",
+                category="feature",
+                status="unclear",
+                evidence=[Evidence(quote="push notifications")],
+                priority="medium",
+                clarification_question="Which appointment events should trigger push notifications?",
+            ),
+            Requirement(
+                name="Offline support",
+                description="App must support offline usage.",
+                category="constraint",
+                status="confirmed",
+                evidence=[Evidence(quote="offline support")],
+                priority="medium",
+            ),
+        ],
+    )
+    mobile_brief = generate_project_brief(mobile_analysis, original_request=mobile_req)
+    sections_by_name = {
+        c.requirement_name: c.checklist_section for c in mobile_brief.deliverables_checklist
+    }
+    assert sections_by_name == {
+        "Mobile App": "deliverables",
+        "Appointment booking": "functional_requirements",
+        "Offline support": "technical_constraints",
+    }
+    # Unclear push notifications must NOT produce confirmed checklist or acceptance criteria
+    assert all(ac.requirement_name != "Push notifications" for ac in mobile_brief.proposed_acceptance_criteria)
+    assert any("double-booking" in ac.criterion.lower() for ac in mobile_brief.proposed_acceptance_criteria)
+    p2_q = mobile_brief.clarification_questions[0]
+    assert p2_q.priority_label == "P2: Influences implementation, scope or delivery."
+
+    # 3. E-commerce request with contact form, React, payment integration, and explicit exclusion
+    ecom_req = (
+        "Build an online store using React with a contact form, payment integration, "
+        "and no blog section."
+    )
+    ecom_analysis = ProjectAnalysis(
+        project_summary=ecom_req,
+        requirements=[
+            Requirement(
+                name="Online store",
+                description="E-commerce storefront.",
+                category="deliverable",
+                status="confirmed",
+                evidence=[Evidence(quote="online store")],
+                priority="high",
+            ),
+            Requirement(
+                name="React",
+                description="Use React for frontend.",
+                category="technology",
+                status="confirmed",
+                evidence=[Evidence(quote="React")],
+                priority="high",
+            ),
+            Requirement(
+                name="Contact form",
+                description="Provide a customer contact form.",
+                category="feature",
+                status="confirmed",
+                evidence=[Evidence(quote="contact form")],
+                priority="medium",
+            ),
+            Requirement(
+                name="Payment integration",
+                description="Support online payments.",
+                category="integration",
+                status="confirmed",
+                evidence=[Evidence(quote="payment integration")],
+                priority="high",
+            ),
+        ],
+        explicit_exclusions=[
+            ExplicitExclusion(
+                item="Blog section",
+                description="Explicitly excluded by client.",
+                evidence=[Evidence(quote="no blog section")],
+            )
+        ],
+    )
+    ecom_brief = generate_project_brief(ecom_analysis, original_request=ecom_req)
+    ecom_sections = {
+        c.requirement_name: c.checklist_section for c in ecom_brief.deliverables_checklist
+    }
+    assert ecom_sections == {
+        "Online store": "deliverables",
+        "React": "technical_constraints",
+        "Contact form": "functional_requirements",
+        "Payment integration": "functional_requirements",
+    }
+    ac_texts = [ac.criterion.lower() for ac in ecom_brief.proposed_acceptance_criteria]
+    assert any("required fields" in t for t in ac_texts)
+    assert any("invalid email" in t for t in ac_texts)
+    assert any("confirmation message" in t for t in ac_texts)
+    assert [ex.item for ex in ecom_brief.scope_boundaries.explicit_exclusions] == ["Blog section"]
+
+    # Proposed acceptance criteria cannot reference unconfirmed requirements or claim to be confirmed
+    bad_ac = AcceptanceCriterionItem(
+        id="ac-bad",
+        criterion="Something untested",
+        requirement_id="unclear-999",
+        requirement_name="Unknown",
+        category="feature",
+        evidence=[Evidence(quote="contact form")],
+        confirmation_status="proposed",
+        is_confirmed_requirement=False,
+    )
+    with pytest.raises(ValidationError, match="unknown or unconfirmed requirement"):
+        ProjectBrief(
+            project_overview=ecom_brief.project_overview,
+            confirmed_requirements=ecom_brief.confirmed_requirements,
+            deliverables_checklist=ecom_brief.deliverables_checklist,
+            proposed_acceptance_criteria=[bad_ac],
+            scope_boundaries=ecom_brief.scope_boundaries,
+        )
+
+    # Design reference like 'stripe.com' must not trigger payment checkout acceptance criteria
+    design_ref_analysis = ProjectAnalysis(
+        project_summary="Modern website with stripe.com visual inspiration.",
+        requirements=[
+            Requirement(
+                name="Modern visual design",
+                description="Use minimalist layout inspired by stripe.com.",
+                category="design",
+                status="confirmed",
+                evidence=[Evidence(quote="stripe.com")],
+                priority="medium",
+            )
+        ],
+    )
+    design_ref_brief = generate_project_brief(design_ref_analysis)
+    assert all(
+        "checkout" not in ac.criterion.lower() and "payment" not in ac.criterion.lower()
+        for ac in design_ref_brief.proposed_acceptance_criteria
+    )

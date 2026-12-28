@@ -234,12 +234,72 @@ function mapAnalyzeResponse(payload) {
   };
 }
 
+function mapClarificationEvidenceEntry(entry) {
+  return {
+    questionId: entry?.question_id || entry?.questionId || null,
+    question: entry?.question || '',
+    answer: entry?.answer || '',
+    answeredAt: entry?.answered_at || entry?.answeredAt || null,
+  };
+}
+
+export function mapClarificationRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const questionId = record.question_id || record.questionId || null;
+  const questionText =
+    record.original_question || record.questionText || record.question || '';
+  const linkedRequirementId =
+    record.source_requirement_id ||
+    record.sourceRequirementId ||
+    record.linked_item_id ||
+    record.linkedItemId ||
+    null;
+  const linkedRequirementName =
+    record.source_requirement ||
+    record.sourceRequirement ||
+    record.linked_item_name ||
+    record.linkedItemName ||
+    null;
+
+  return {
+    questionId,
+    questionText,
+    answer: record.answer || '',
+    status: record.status || (record.resolved ? 'answered' : 'unresolved'),
+    resolved: Boolean(record.resolved),
+    linkedItemType: record.linked_item_type || record.linkedItemType || null,
+    linkedItemId: record.linked_item_id || record.linkedItemId || null,
+    linkedItemName: record.linked_item_name || record.linkedItemName || null,
+    sourceRequirementId:
+      record.source_requirement_id || record.sourceRequirementId || null,
+    sourceRequirement:
+      record.source_requirement || record.sourceRequirement || null,
+    linkedRequirementId,
+    linkedRequirementName,
+    updatedItemStatus:
+      record.updated_item_status || record.updatedItemStatus || null,
+    followUpQuestion:
+      record.follow_up_question || record.followUpQuestion || null,
+    duplicateSubmission: Boolean(
+      record.duplicate_submission ?? record.duplicateSubmission
+    ),
+    reason: record.reason || '',
+    answeredAt: record.answered_at || record.answeredAt || null,
+  };
+}
+
 function mapUnifiedBriefResponse(payload, headerGuestToken = null) {
   const items = [];
 
   for (const req of payload?.confirmed_requirements || []) {
-    const firstQuote = req?.evidence?.[0]?.quote || null;
-    const hasClarification = Array.isArray(req?.clarification_evidence) && req.clarification_evidence.length > 0;
+    const evidenceQuotes = Array.isArray(req?.evidence)
+      ? req.evidence.map((e) => e?.quote).filter((q) => typeof q === 'string' && q.trim())
+      : [];
+    const firstQuote = evidenceQuotes[0] || null;
+    const clarificationEvidence = Array.isArray(req?.clarification_evidence)
+      ? req.clarification_evidence.map(mapClarificationEvidenceEntry)
+      : [];
+    const hasClarification = clarificationEvidence.length > 0;
     items.push({
       id: req.id,
       category: humanizeFieldName(req.category || 'requirement'),
@@ -248,27 +308,48 @@ function mapUnifiedBriefResponse(payload, headerGuestToken = null) {
       summary: req.description || '',
       status: 'confirmed',
       evidence: firstQuote,
-      source: hasClarification ? 'user' : 'ai',
+      evidenceQuotes,
+      clarificationEvidence,
+      clarifiedByClient: hasClarification,
+      priority: BRIEF_PRIORITY_MAP[req.priority] || 'P2',
+      source: 'ai',
       userConfirmed: hasClarification,
     });
   }
 
   for (const req of payload?.unclear_requirements || []) {
-    const firstQuote = req?.original_evidence?.[0]?.quote || null;
+    const evidenceQuotes = Array.isArray(req?.original_evidence)
+      ? req.original_evidence
+          .map((e) => e?.quote)
+          .filter((q) => typeof q === 'string' && q.trim())
+      : [];
+    const firstQuote = evidenceQuotes[0] || null;
     items.push({
       id: req.id,
-      category: req.source_requirement ? `Needs Clarification · ${req.source_requirement}` : 'Needs Clarification',
+      category: req.source_requirement
+        ? `Needs Clarification · ${req.source_requirement}`
+        : 'Needs Clarification',
       label: req.name,
       value: 'To be confirmed',
       summary: req.why_clarification_is_needed || req.what_remains_unclear || '',
       status: 'unclear',
       evidence: firstQuote,
+      evidenceQuotes,
       ambiguityFlag: req.what_remains_unclear || 'Needs clarification',
+      suggestedQuestion: req.suggested_question || null,
+      priority: BRIEF_PRIORITY_MAP[req.priority] || 'P2',
+      sourceRequirementId: req.source_requirement_id || null,
+      sourceRequirement: req.source_requirement || null,
       source: 'ai',
     });
   }
 
   for (const missing of payload?.missing_information || []) {
+    const evidenceQuotes = Array.isArray(missing?.evidence)
+      ? missing.evidence
+          .map((e) => e?.quote)
+          .filter((q) => typeof q === 'string' && q.trim())
+      : [];
     items.push({
       id: missing.id,
       category: humanizeFieldName(missing.category || 'missing_information'),
@@ -276,7 +357,12 @@ function mapUnifiedBriefResponse(payload, headerGuestToken = null) {
       value: 'To be confirmed',
       summary: missing.description || 'Not specified in the original client request.',
       status: 'missing',
-      evidence: missing?.evidence?.[0]?.quote || null,
+      evidence: evidenceQuotes[0] || null,
+      evidenceQuotes,
+      clarificationQuestion: missing.clarification_question || null,
+      priority: BRIEF_PRIORITY_MAP[missing.priority] || 'P2',
+      sourceRequirementId: missing.source_requirement_id || null,
+      sourceRequirement: missing.source_requirement || null,
       source: 'ai',
     });
   }
@@ -285,33 +371,144 @@ function mapUnifiedBriefResponse(payload, headerGuestToken = null) {
     .map((q, index) => ({
       id: q.id || `q-${index + 1}`,
       priority: BRIEF_PRIORITY_MAP[q.priority] || 'P2',
+      priorityLabel: q.priority_label || '',
+      priorityReason: q.priority_reason || '',
       topic: humanizeFieldName(q.topic || ''),
       question: q.question,
       rationale: q.linked_item_name ? `Clarifies: ${q.linked_item_name}` : '',
+      linkedItemType: q.linked_item_type || null,
+      linkedItemId: q.linked_item_id || null,
+      linkedItemName: q.linked_item_name || null,
+      sourceRequirementId: q.source_requirement_id || null,
+      sourceRequirement: q.source_requirement || null,
     }))
     .filter((q) => Boolean(q.question));
 
-  const checklist = (payload?.deliverables_checklist || [])
-    .map((entry, index) => ({
-      id: entry.id || `chk-${index + 1}`,
-      kind: 'deliverable',
-      text: entry.title || entry.requirement_name || '',
-      category: humanizeFieldName(entry.category || 'deliverable'),
-      done: Boolean(entry.completed || entry.status === 'completed'),
+  const checklistSectionByRawCategory = {
+    deliverable: 'deliverables',
+    feature: 'functional_requirements',
+    integration: 'functional_requirements',
+    design: 'functional_requirements',
+    technology: 'technical_constraints',
+    constraint: 'technical_constraints',
+  };
+
+  const deliverablesChecklist = (payload?.deliverables_checklist || [])
+    .map((entry, index) => {
+      const rawCategory = (entry.category || 'deliverable').toLowerCase();
+      return {
+        id: entry.id || `chk-${index + 1}`,
+        kind: 'deliverable',
+        checklistSection:
+          entry.checklist_section ||
+          checklistSectionByRawCategory[rawCategory] ||
+          'functional_requirements',
+        text: entry.title || entry.requirement_name || '',
+        rawCategory,
+        category: humanizeFieldName(entry.category || 'deliverable'),
+        requirementId: entry.requirement_id || null,
+        requirementName: entry.requirement_name || '',
+        priority: BRIEF_PRIORITY_MAP[entry.priority] || 'P2',
+        evidenceQuotes: Array.isArray(entry?.evidence)
+          ? entry.evidence
+              .map((e) => e?.quote)
+              .filter((q) => typeof q === 'string' && q.trim())
+          : [],
+        done: Boolean(entry.completed || entry.status === 'completed'),
+      };
+    })
+    .filter((entry) => Boolean(entry.text));
+
+  const proposedAcceptanceCriteria = (payload?.proposed_acceptance_criteria || [])
+    .map((ac, index) => ({
+      id: ac.id || `ac-${index + 1}`,
+      kind: 'acceptance',
+      checklistSection: 'acceptance_criteria',
+      text: ac.criterion || '',
+      rawCategory: ac.category || 'feature',
+      category: 'Proposed Criterion',
+      requirementId: ac.requirement_id || null,
+      requirementName: ac.requirement_name || '',
+      confirmationStatus: ac.confirmation_status || 'proposed',
+      isConfirmedRequirement: Boolean(ac.is_confirmed_requirement),
+      statusLabel:
+        ac.confirmation_status === 'reviewed'
+          ? 'Reviewed'
+          : 'Proposed — review required',
+      evidenceQuotes: Array.isArray(ac?.evidence)
+        ? ac.evidence
+            .map((e) => e?.quote)
+            .filter((q) => typeof q === 'string' && q.trim())
+        : [],
+      done: ac.confirmation_status === 'reviewed',
     }))
     .filter((entry) => Boolean(entry.text));
 
+  const checklist = [...deliverablesChecklist, ...proposedAcceptanceCriteria];
+
+  const assumptionsAndRisks = Array.isArray(payload?.assumptions_and_risks)
+    ? payload.assumptions_and_risks.map((ar, index) => ({
+        id: ar.id || `ar-${index + 1}`,
+        kind: ar.kind || 'risk',
+        description: ar.description || '',
+        supportingSourceOrReason: ar.supporting_source_or_reason || '',
+        potentialImpact: ar.potential_impact || '',
+        recommendedAction: ar.recommended_action || '',
+        confirmationStatus: ar.confirmation_status || 'needs_clarification',
+        linkedItemId: ar.linked_item_id || null,
+        linkedItemName: ar.linked_item_name || null,
+        evidenceQuotes: Array.isArray(ar.evidence)
+          ? ar.evidence
+              .map((e) => e?.quote)
+              .filter((q) => typeof q === 'string' && q.trim())
+          : [],
+      }))
+    : [];
+
+  const explicitExclusions = Array.isArray(payload?.scope_boundaries?.explicit_exclusions)
+    ? payload.scope_boundaries.explicit_exclusions
+        .map((ex) => ({
+          item: ex.item || '',
+          description: ex.description || '',
+          evidenceQuotes: Array.isArray(ex.evidence)
+            ? ex.evidence
+                .map((e) => e?.quote)
+                .filter((q) => typeof q === 'string' && q.trim())
+            : [],
+        }))
+        .filter((ex) => Boolean(ex.item) && ex.evidenceQuotes.length > 0)
+    : [];
+
+  const pendingConfirmation = Array.isArray(payload?.scope_boundaries?.pending_confirmation)
+    ? payload.scope_boundaries.pending_confirmation
+    : [];
+
   return {
+    briefVersion: payload?.brief_version || '1.0',
     sessionId: payload?.session_id || null,
+    sessionType: payload?.session_type || 'guest',
     guestToken: headerGuestToken || payload?.guest_token || null,
     expiresAt: payload?.expires_at || null,
     projectTitle: payload?.project_overview?.title || '',
     projectSummary: payload?.project_overview?.summary || '',
+    objectives: Array.isArray(payload?.project_overview?.objectives)
+      ? payload.project_overview.objectives
+      : [],
+    confirmedTechnologies: Array.isArray(payload?.project_overview?.confirmed_technologies)
+      ? payload.project_overview.confirmed_technologies
+      : [],
+    projectTimeline: payload?.project_timeline || null,
+    explicitExclusions,
+    pendingConfirmation,
+    assumptionsAndRisks,
     items,
     questions,
     checklist,
     resolvedClarifications: Array.isArray(payload?.resolved_clarifications)
-      ? payload.resolved_clarifications
+      ? payload.resolved_clarifications.map(mapClarificationRecord).filter(Boolean)
+      : [],
+    clarificationHistory: Array.isArray(payload?.clarification_history)
+      ? payload.clarification_history.map(mapClarificationRecord).filter(Boolean)
       : [],
   };
 }
@@ -354,10 +551,17 @@ async function apiPostJson(endpoint, body, { headers = {}, signal: externalSigna
 
     if (!response.ok) {
       const status = response.status;
+      let message = extractErrorMessage(payload, status);
+      if (status === 429) {
+        const retryAfter = response.headers.get('Retry-After');
+        if (retryAfter && !message.toLowerCase().includes('second')) {
+          message = `${message} (Retry in ${retryAfter}s.)`;
+        }
+      }
       throw new BriefApiError(
-        extractErrorMessage(payload, status),
+        message,
         status,
-        payload?.error?.code || null
+        payload?.error?.code || (status === 410 ? 'SESSION_EXPIRED' : null)
       );
     }
 
@@ -427,13 +631,23 @@ export async function generateFinalBrief(rawText, { signal: externalSignal } = {
   if (USE_MOCK_DATA) {
     await delay(600, externalSignal);
     return {
+      briefVersion: '1.0',
       sessionId: 'mock-session-1',
+      sessionType: 'guest',
       guestToken: 'mock-guest-token',
       expiresAt: null,
       projectTitle: 'Website Project Brief',
-      projectSummary: 'Sample brief generated in offline mock mode.',
+      projectSummary:
+        'Client requested a modern website built quickly; scope, timeline, and budget require confirmation.',
+      objectives: [],
+      confirmedTechnologies: [],
+      projectTimeline: null,
+      explicitExclusions: [],
+      pendingConfirmation: [],
+      assumptionsAndRisks: [],
       ...cloneMockBrief(),
       resolvedClarifications: [],
+      clarificationHistory: [],
     };
   }
 
@@ -462,11 +676,13 @@ export async function submitClarificationAnswer(
     return {
       session_id: sessionId,
       question_id: questionId,
+      original_question: '',
       answer: trimmedAnswer,
       status: 'answered',
       resolved: true,
       follow_up_question: null,
       reason: 'Recorded locally in sample mode.',
+      answered_at: new Date().toISOString(),
     };
   }
 

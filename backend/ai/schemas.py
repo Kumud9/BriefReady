@@ -599,11 +599,34 @@ class MissingInformationItem(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list)
 
 
+ChecklistSection = Literal[
+    "deliverables",
+    "functional_requirements",
+    "acceptance_criteria",
+    "technical_constraints",
+    "pending_decisions",
+]
+
+_CHECKLIST_SECTION_BY_CATEGORY: dict[str, ChecklistSection] = {
+    "deliverable": "deliverables",
+    "technology": "technical_constraints",
+    "constraint": "technical_constraints",
+    "feature": "functional_requirements",
+    "integration": "functional_requirements",
+    "design": "functional_requirements",
+    "deadline": "functional_requirements",
+    "responsibility": "functional_requirements",
+    "other": "functional_requirements",
+}
+
+
 class ClarificationQuestionItem(BaseModel):
     id: str = Field(min_length=1)
     topic: str = Field(min_length=1)
     question: str = Field(min_length=1)
     priority: PriorityLevel
+    priority_label: str = ""
+    priority_reason: str = ""
     linked_item_type: Literal[
         "confirmed_requirement", "unclear_requirement", "missing_information"
     ]
@@ -625,6 +648,7 @@ class ChecklistItem(BaseModel):
     requirement_id: str = Field(min_length=1)
     requirement_name: str = Field(min_length=1)
     category: RequirementCategory
+    checklist_section: ChecklistSection | None = None
     priority: PriorityLevel
     evidence: list[Evidence] = Field(min_length=1)
     clarification_evidence: list[ClarificationEvidence] = Field(
@@ -639,7 +663,37 @@ class ChecklistItem(BaseModel):
             self.status = "completed"
         elif self.status == "completed" and not self.completed:
             self.completed = True
+        if self.checklist_section is None:
+            self.checklist_section = _CHECKLIST_SECTION_BY_CATEGORY.get(
+                self.category, "functional_requirements"
+            )
         return self
+
+
+class AcceptanceCriterionItem(BaseModel):
+    id: str = Field(min_length=1)
+    criterion: str = Field(min_length=1)
+    requirement_id: str = Field(min_length=1)
+    requirement_name: str = Field(min_length=1)
+    category: RequirementCategory
+    evidence: list[Evidence] = Field(min_length=1)
+    confirmation_status: Literal["proposed", "reviewed"] = "proposed"
+    is_confirmed_requirement: bool = False
+
+
+class AssumptionRiskItem(BaseModel):
+    id: str = Field(min_length=1)
+    kind: Literal["assumption", "risk"] = "risk"
+    description: str = Field(min_length=1)
+    supporting_source_or_reason: str = Field(min_length=1)
+    potential_impact: str = Field(min_length=1)
+    recommended_action: str = Field(min_length=1)
+    confirmation_status: Literal[
+        "unconfirmed", "needs_clarification", "mitigated"
+    ] = "needs_clarification"
+    linked_item_id: str | None = None
+    linked_item_name: str | None = None
+    evidence: list[Evidence] = Field(default_factory=list)
 
 
 class ScopeInclusionItem(BaseModel):
@@ -748,6 +802,12 @@ class ProjectBrief(BaseModel):
         default_factory=list
     )
     deliverables_checklist: list[ChecklistItem] = Field(default_factory=list)
+    proposed_acceptance_criteria: list[AcceptanceCriterionItem] = Field(
+        default_factory=list
+    )
+    assumptions_and_risks: list[AssumptionRiskItem] = Field(
+        default_factory=list
+    )
     scope_boundaries: ScopeBoundaries
 
     @model_validator(mode="after")
@@ -790,6 +850,19 @@ class ProjectBrief(BaseModel):
             deduped_checklist.append(item)
 
         self.deliverables_checklist = deduped_checklist
+
+        for criterion in self.proposed_acceptance_criteria:
+            if criterion.requirement_id not in confirmed_ids:
+                raise ValueError(
+                    f"Proposed acceptance criterion '{criterion.id}' references unknown or unconfirmed requirement '{criterion.requirement_id}'."
+                )
+            if (
+                criterion.confirmation_status == "proposed"
+                and criterion.is_confirmed_requirement
+            ):
+                raise ValueError(
+                    f"Proposed acceptance criterion '{criterion.id}' cannot be marked as a confirmed client requirement."
+                )
 
         unclear_ids = {u.id for u in self.unclear_requirements}
         missing_ids = {m.id for m in self.missing_information}
