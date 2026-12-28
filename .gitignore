@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Python virtual environments & caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment & secret files (allow .env.example)
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated evaluation reports
+backend/evaluation/reports/*.json
+backend/evaluation/reports/*.md
+
+# OS metadata
+.DS_Store
