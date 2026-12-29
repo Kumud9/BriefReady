@@ -1,10 +1,11 @@
 import React from 'react';
-import { Download, FilePlus2 } from 'lucide-react';
+import { Download, FilePlus2, Loader2 } from 'lucide-react';
 import { CopyMorphIcon } from './CopyMorphIcon.jsx';
 
 export function Header({
   hasBrief,
   isCopied,
+  isExporting = false,
   onNewBrief,
   onCopyBrief,
   onExportBrief,
@@ -60,13 +61,26 @@ export function Header({
           <button
             type="button"
             onClick={onExportBrief}
-            disabled={!hasBrief}
+            disabled={!hasBrief || isExporting}
+            aria-busy={isExporting}
             className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-ink px-2.5 text-[13px] font-medium whitespace-nowrap text-white transition-all duration-150 hover:bg-[#2E2A27] active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-40 disabled:hover:bg-ink disabled:active:translate-y-0 sm:px-3.5"
-            title={hasBrief ? 'Export brief as Markdown file' : 'Analyze a request first'}
+            title={
+              !hasBrief
+                ? 'Analyze a request first'
+                : isExporting
+                  ? 'Generating PDF document…'
+                  : 'Download formatted project brief as PDF'
+            }
           >
-            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Export Brief</span>
-            <span className="sm:hidden">Export</span>
+            {isExporting ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">
+              {isExporting ? 'Generating PDF…' : 'Download PDF'}
+            </span>
+            <span className="sm:hidden">{isExporting ? 'PDF…' : 'PDF'}</span>
           </button>
         </nav>
       </div>

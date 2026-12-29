@@ -37,8 +37,31 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _raise_value_error(err: ValueError) -> None:
+    """Map configuration ValueErrors to 503 AI_CONFIG_ERROR and input ValueErrors to 400 BAD_REQUEST."""
+    msg = str(err)
+    if any(
+        token in msg
+        for token in (
+            "GEMINI_API_KEY",
+            "GEMINI_MODEL",
+            "GEMINI_REQUEST_TIMEOUT_SECONDS",
+        )
+    ):
+        raise AppError(
+            status_code=503,
+            code="AI_CONFIG_ERROR",
+            message=msg,
+        ) from err
+    raise AppError(
+        status_code=400,
+        code="BAD_REQUEST",
+        message=msg,
+    ) from err
+
+
 def _raise_ai_upstream_error(err: Exception, context: str, default_message: str) -> None:
-    """Log the upstream AI failure and map rate-limit errors separately from 502 errors."""
+    """Log the upstream AI failure and map rate-limit, timeout, and auth/config errors accurately."""
     if isinstance(err, APIError):
         logger.warning(
             "%s upstream Gemini API error (code=%s, status=%s): %s",
@@ -47,11 +70,23 @@ def _raise_ai_upstream_error(err: Exception, context: str, default_message: str)
             err.status,
             err.message,
         )
-        if err.code == 429:
+        if err.code == 429 or getattr(err, "status", None) == "RESOURCE_EXHAUSTED":
             raise AppError(
                 status_code=429,
                 code="AI_RATE_LIMITED",
                 message="Upstream AI service rate limit reached. Please wait a moment and try again.",
+            ) from err
+        if err.code == 504 or getattr(err, "status", None) == "DEADLINE_EXCEEDED":
+            raise AppError(
+                status_code=504,
+                code="AI_TIMEOUT",
+                message=f"AI request timed out after {AI_TIMEOUT_SECONDS} seconds.",
+            ) from err
+        if err.code in (401, 403):
+            raise AppError(
+                status_code=503,
+                code="AI_CONFIG_ERROR",
+                message="AI service authentication failed. Please check the backend GEMINI_API_KEY configuration.",
             ) from err
     else:
         logger.warning("%s failed (%s): %s", context, type(err).__name__, err)
@@ -108,11 +143,7 @@ async def analyze_message(
                     message="AI service failed or returned an invalid response.",
                 )
         except ValueError as err:
-            raise AppError(
-                status_code=400,
-                code="BAD_REQUEST",
-                message=str(err),
-            )
+            _raise_value_error(err)
         except Exception as err:
             _raise_ai_upstream_error(
                 err,
@@ -168,11 +199,7 @@ async def generate_brief_endpoint(
             message=f"AI request timed out after {AI_TIMEOUT_SECONDS} seconds.",
         ) from err
     except ValueError as err:
-        raise AppError(
-            status_code=400,
-            code="BAD_REQUEST",
-            message=str(err),
-        ) from err
+        _raise_value_error(err)
     except Exception as err:
         _raise_ai_upstream_error(
             err,
@@ -228,11 +255,7 @@ def answer_clarification_endpoint(
             message=err.args[0] if err.args else "Requested resource was not found.",
         ) from err
     except ValueError as err:
-        raise AppError(
-            status_code=400,
-            code="BAD_REQUEST",
-            message=str(err),
-        ) from err
+        _raise_value_error(err)
 
 
 @router.post("/api/generate-brief/updated", response_model=UnifiedProjectBrief)
@@ -278,11 +301,7 @@ def generate_updated_brief_endpoint(
             message=err.args[0] if err.args else "Clarification session not found.",
         ) from err
     except ValueError as err:
-        raise AppError(
-            status_code=400,
-            code="BAD_REQUEST",
-            message=str(err),
-        ) from err
+        _raise_value_error(err)
 
 
 @router.get("/api/sessions", response_model=list[SessionSummary])
@@ -312,8 +331,4 @@ def get_session_endpoint(
             message=err.args[0] if err.args else "Clarification session not found.",
         ) from err
     except ValueError as err:
-        raise AppError(
-            status_code=400,
-            code="BAD_REQUEST",
-            message=str(err),
-        ) from err
+        _raise_value_error(err)

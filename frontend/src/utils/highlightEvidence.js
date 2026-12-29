@@ -5,12 +5,36 @@
  * Enforces the core trust rule: "No Evidence, No Confirmation."
  * AI suggestions without matching source evidence can never render as Confirmed.
  */
+function normalizeWhitespace(value) {
+  return value.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function getItemQuotes(item) {
+  const quotes = [];
+  if (typeof item?.evidence === 'string' && item.evidence.trim()) {
+    quotes.push(item.evidence.trim());
+  }
+  if (Array.isArray(item?.evidenceQuotes)) {
+    for (const q of item.evidenceQuotes) {
+      if (typeof q === 'string' && q.trim() && !quotes.includes(q.trim())) {
+        quotes.push(q.trim());
+      }
+    }
+  }
+  return quotes;
+}
+
 export function hasVerifiedSourceEvidence(item, originalMessage) {
-  if (!item?.evidence || typeof item.evidence !== 'string') return false;
   if (!originalMessage || typeof originalMessage !== 'string') return false;
-  const quote = item.evidence.trim();
-  if (!quote) return false;
-  return originalMessage.toLowerCase().includes(quote.toLowerCase());
+  const quotes = getItemQuotes(item);
+  if (quotes.length === 0) return false;
+  const lowerMsg = originalMessage.toLowerCase();
+  const normMsg = normalizeWhitespace(originalMessage);
+  return quotes.some((quote) => {
+    if (lowerMsg.includes(quote.toLowerCase())) return true;
+    const normQuote = normalizeWhitespace(quote);
+    return Boolean(normQuote) && normMsg.includes(normQuote);
+  });
 }
 
 export function normalizeBriefItems(items = [], originalMessage = '') {
@@ -52,6 +76,60 @@ export function normalizeBriefItems(items = [], originalMessage = '') {
  * Handles duplicate quotes, case differences, and overlapping spans cleanly.
  * When `activeItemId` is supplied, its evidence takes precedence over overlaps.
  */
+/**
+ * Finds all non-overlapping occurrences of `quote` inside `text` without ever
+ * modifying the original request text.
+ * - Prefers word-boundary matches for short single-word alphanumeric quotes so
+ *   short words (e.g. "app") do not accidentally highlight inside "application".
+ * - Falls back to whitespace-flexible matching when a quote spans newlines/spaces.
+ */
+function findAllQuoteRanges(text, lowerText, quote) {
+  const cleaned = quote.trim();
+  if (!cleaned) return [];
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const escaped = tokens.map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const startsWord = /^\w/.test(cleaned);
+  const endsWord = /\w$/.test(cleaned);
+  const isShortSingleWord = tokens.length === 1 && cleaned.length <= 4 && startsWord && endsWord;
+
+  if (isShortSingleWord) {
+    const boundaryPattern = new RegExp(`\\b${escaped[0]}\\b`, 'gi');
+    const boundaryMatches = [];
+    let match;
+    while ((match = boundaryPattern.exec(text)) !== null) {
+      boundaryMatches.push({ start: match.index, end: match.index + match[0].length });
+    }
+    if (boundaryMatches.length > 0) {
+      return boundaryMatches;
+    }
+  }
+
+  const lowerQuote = cleaned.toLowerCase();
+  const directMatches = [];
+  let searchFrom = 0;
+  while (searchFrom < lowerText.length) {
+    const idx = lowerText.indexOf(lowerQuote, searchFrom);
+    if (idx === -1) break;
+    directMatches.push({ start: idx, end: idx + cleaned.length });
+    searchFrom = idx + cleaned.length;
+  }
+  if (directMatches.length > 0) {
+    return directMatches;
+  }
+
+  const flexPattern = new RegExp(escaped.join('\\s+'), 'gi');
+  const flexMatches = [];
+  let flexMatch;
+  while ((flexMatch = flexPattern.exec(text)) !== null) {
+    if (flexMatch[0].length === 0) break;
+    flexMatches.push({ start: flexMatch.index, end: flexMatch.index + flexMatch[0].length });
+  }
+  return flexMatches;
+}
+
 export function buildHighlightSegments(text, items = [], { activeItemId = null, showAll = true } = {}) {
   if (!text) return [];
 
@@ -59,25 +137,24 @@ export function buildHighlightSegments(text, items = [], { activeItemId = null, 
   const candidates = [];
 
   for (const item of items) {
-    if (!item?.evidence || typeof item.evidence !== 'string') continue;
     if (item.status === 'missing') continue;
     if (!showAll && activeItemId && item.id !== activeItemId) continue;
     if (!showAll && !activeItemId) continue;
 
-    const quote = item.evidence.trim();
-    if (!quote) continue;
-
-    const start = lowerText.indexOf(quote.toLowerCase());
-    if (start === -1) continue;
-
-    candidates.push({
-      start,
-      end: start + quote.length,
-      itemId: item.id,
-      status: item.status,
-      label: item.label,
-      isActive: item.id === activeItemId,
-    });
+    const quotes = getItemQuotes(item);
+    for (const quote of quotes) {
+      const ranges = findAllQuoteRanges(text, lowerText, quote);
+      for (const range of ranges) {
+        candidates.push({
+          start: range.start,
+          end: range.end,
+          itemId: item.id,
+          status: item.status,
+          label: item.label,
+          isActive: item.id === activeItemId,
+        });
+      }
+    }
   }
 
   if (candidates.length === 0) {
@@ -93,11 +170,16 @@ export function buildHighlightSegments(text, items = [], { activeItemId = null, 
 
   const accepted = [];
   for (const candidate of prioritized) {
-    const overlaps = accepted.some(
+    const overlapping = accepted.find(
       (existing) => candidate.start < existing.end && candidate.end > existing.start
     );
-    if (!overlaps) {
-      accepted.push(candidate);
+    if (!overlapping) {
+      accepted.push({
+        ...candidate,
+        relatedItemIds: [candidate.itemId],
+      });
+    } else if (!overlapping.relatedItemIds.includes(candidate.itemId)) {
+      overlapping.relatedItemIds.push(candidate.itemId);
     }
   }
 
@@ -119,9 +201,10 @@ export function buildHighlightSegments(text, items = [], { activeItemId = null, 
       type: 'highlight',
       text: text.slice(span.start, span.end),
       itemId: span.itemId,
+      relatedItemIds: span.relatedItemIds,
       status: span.status,
       label: span.label,
-      isActive: span.isActive,
+      isActive: span.isActive || (activeItemId ? span.relatedItemIds.includes(activeItemId) : false),
       key: `mark-${span.itemId}-${index}`,
     });
 

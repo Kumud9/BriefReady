@@ -43,8 +43,31 @@ export function ClientMessageCard({
     [items, activeItemId]
   );
 
+  const activeQuotes = useMemo(() => {
+    if (!activeItem) return [];
+    if (Array.isArray(activeItem.evidenceQuotes) && activeItem.evidenceQuotes.length > 0) {
+      return activeItem.evidenceQuotes;
+    }
+    return activeItem.evidence ? [activeItem.evidence] : [];
+  }, [activeItem]);
+
+  const sharedMatches = useMemo(() => {
+    if (!activeItemId) return [];
+    const matchingSegment = segments.find(
+      (seg) =>
+        seg.type === 'highlight' &&
+        Array.isArray(seg.relatedItemIds) &&
+        seg.relatedItemIds.includes(activeItemId) &&
+        seg.relatedItemIds.length > 1
+    );
+    if (!matchingSegment) return [];
+    return matchingSegment.relatedItemIds
+      .map((id) => items.find((item) => item.id === id))
+      .filter(Boolean);
+  }, [segments, activeItemId, items]);
+
   return (
-    <aside aria-labelledby="original-message-heading" className="space-y-5">
+    <aside aria-labelledby="original-message-heading" className="min-w-0 space-y-5">
       <div className="flex items-center justify-between gap-3 border-b border-rule pb-3">
         <h2
           id="original-message-heading"
@@ -90,6 +113,12 @@ export function ClientMessageCard({
               key={segment.key}
               role="button"
               tabIndex={0}
+              data-item-id={segment.itemId}
+              data-related-ids={
+                Array.isArray(segment.relatedItemIds)
+                  ? segment.relatedItemIds.join(',')
+                  : segment.itemId
+              }
               data-active={segment.isActive ? 'true' : 'false'}
               data-muted={isMuted ? 'true' : 'false'}
               onClick={() => onSelectItem(segment.itemId)}
@@ -126,13 +155,38 @@ export function ClientMessageCard({
           </span>
         </div>
 
-        {activeItem && activeItem.evidence && (
-          <div className="animate-fade-in border-l-2 border-ink pl-3 text-xs">
-            <span className="font-medium text-ink">{activeItem.label}</span>
-            <span className="mx-1.5 text-subtle">·</span>
-            <span className="font-mono text-[11px] text-muted">
-              “{activeItem.evidence}”
-            </span>
+        {activeItem && activeQuotes.length > 0 && (
+          <div className="animate-fade-in space-y-1.5 border-l-2 border-ink pl-3 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-ink">{activeItem.label}</span>
+              <span className="text-subtle">·</span>
+              <span className="capitalize text-muted">{activeItem.status}</span>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="text-[11px] font-medium text-subtle">Original quote:</span>
+              {activeQuotes.map((quote, idx) => (
+                <span key={`${activeItem.id}-aq-${idx}`} className="font-mono text-[11px] text-muted">
+                  “{quote}”
+                </span>
+              ))}
+            </div>
+            {sharedMatches.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11px] text-subtle">Also linked:</span>
+                {sharedMatches
+                  .filter((match) => match.id !== activeItem.id)
+                  .map((match) => (
+                    <button
+                      key={match.id}
+                      type="button"
+                      onClick={() => onSelectItem(match.id)}
+                      className="rounded border border-rule bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink hover:border-ink"
+                    >
+                      {match.label}
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </div>

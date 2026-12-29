@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
+  LocateFixed,
   Pencil,
   Plus,
   Trash2,
@@ -50,37 +52,58 @@ function ItemEditor({
   const [label, setLabel] = useState(initial.label || '');
   const [value, setValue] = useState(initial.value || 'To be confirmed');
   const [summary, setSummary] = useState(initial.summary || '');
+  const [notes, setNotes] = useState(initial.notes || '');
   const [status, setStatus] = useState(initial.status || 'missing');
   const [evidence, setEvidence] = useState(initial.evidence || '');
   const [humanVerified, setHumanVerified] = useState(Boolean(initial.userConfirmed));
   const [validationNote, setValidationNote] = useState('');
 
-  const evidenceMatchesSource = hasVerifiedSourceEvidence(
-    { evidence },
-    originalMessage
-  );
+  const existingQuotes = useMemo(() => {
+    if (Array.isArray(initial.evidenceQuotes) && initial.evidenceQuotes.length > 0) {
+      return initial.evidenceQuotes;
+    }
+    return initial.evidence && initial.evidence.trim() ? [initial.evidence.trim()] : [];
+  }, [initial.evidenceQuotes, initial.evidence]);
+
+  const hasClientClarification =
+    Array.isArray(initial.clarificationEvidence) &&
+    initial.clarificationEvidence.length > 0;
+
+  const evidenceMatchesSource = isNew
+    ? hasVerifiedSourceEvidence({ evidence }, originalMessage)
+    : hasVerifiedSourceEvidence(initial, originalMessage);
 
   const handleSubmit = (event) => {
     event.preventDefault();
     const trimmedLabel = label.trim();
     const trimmedCategory = category.trim() || 'Custom Field';
-    const trimmedEvidence = evidence.trim() || null;
+    // Editing an existing requirement must never rewrite or fabricate its original evidence.
+    const nextEvidence = isNew
+      ? hasVerifiedSourceEvidence({ evidence }, originalMessage)
+        ? evidence.trim()
+        : null
+      : initial.evidence || null;
 
     if (!trimmedLabel) {
-      setValidationNote('Enter a field name.');
+      setValidationNote('Enter a requirement title.');
       return;
     }
 
-    if (status === 'confirmed' && !evidenceMatchesSource && !humanVerified) {
+    if (
+      status === 'confirmed' &&
+      !evidenceMatchesSource &&
+      !hasClientClarification &&
+      !humanVerified
+    ) {
       setValidationNote(
-        'No Evidence, No Confirmation: add a verbatim quote or confirm directly.'
+        'No Evidence, No Confirmation: status cannot be Confirmed without verified original evidence, client clarification, or direct verification.'
       );
       return;
     }
 
     const nextValue =
       status === 'confirmed'
-        ? value.trim() || trimmedEvidence || 'Confirmed'
+        ? value.trim() || nextEvidence || 'Confirmed'
         : value.trim() || 'To be confirmed';
 
     onSave({
@@ -89,12 +112,19 @@ function ItemEditor({
       label: trimmedLabel,
       value: nextValue,
       summary: summary.trim(),
+      notes: notes.trim(),
       status,
-      evidence: trimmedEvidence,
+      evidence: nextEvidence,
+      ...(isNew
+        ? { evidenceQuotes: nextEvidence ? [nextEvidence] : [] }
+        : { evidenceQuotes: existingQuotes }),
       ambiguityFlag:
         status === 'unclear' ? initial.ambiguityFlag || 'Needs clarification' : undefined,
       source: 'user',
-      userConfirmed: status === 'confirmed' ? humanVerified || evidenceMatchesSource : false,
+      userConfirmed:
+        status === 'confirmed'
+          ? humanVerified || evidenceMatchesSource || hasClientClarification
+          : false,
     });
   };
 
@@ -106,7 +136,7 @@ function ItemEditor({
     >
       <div className="flex items-center justify-between gap-2 border-b border-rule pb-2">
         <span className="text-[11px] font-semibold tracking-[0.06em] text-ink uppercase">
-          {isNew ? 'New field' : 'Edit field'}
+          {isNew ? 'Add requirement' : 'Edit requirement'}
         </span>
         <button
           type="button"
@@ -125,13 +155,13 @@ function ItemEditor({
             type="text"
             value={category}
             onChange={(event) => setCategory(event.target.value)}
-            placeholder="Timeline"
+            placeholder="Feature, Integration, Timeline…"
             className="h-9 w-full border-b border-rule bg-transparent px-1 text-sm text-ink focus:border-ink focus:outline-none"
           />
         </label>
 
         <label className="block space-y-1">
-          <span className="text-[11px] font-medium text-muted">Field</span>
+          <span className="text-[11px] font-medium text-muted">Requirement Title</span>
           <input
             type="text"
             value={label}
@@ -178,40 +208,80 @@ function ItemEditor({
         </label>
       </div>
 
-      <label className="block space-y-1">
-        <span className="text-[11px] font-medium text-muted">Quoted evidence</span>
-        <input
-          type="text"
-          value={evidence}
-          onChange={(event) => {
-            setEvidence(event.target.value);
-            if (validationNote) setValidationNote('');
-          }}
-          placeholder="Exact words from client message"
-          className="h-9 w-full border-b border-rule bg-transparent px-1 font-mono text-xs text-ink focus:border-ink focus:outline-none"
-        />
-        {evidence.trim() && (
-          <span
-            className={`inline-block text-[11px] ${
-              evidenceMatchesSource ? 'text-confirmed' : 'text-unclear'
-            }`}
-          >
-            {evidenceMatchesSource ? 'Matched verbatim' : 'Not found verbatim'}
+      {isNew ? (
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-muted">
+            Optional verbatim quote from original request
           </span>
-        )}
-      </label>
+          <input
+            type="text"
+            value={evidence}
+            onChange={(event) => {
+              setEvidence(event.target.value);
+              if (validationNote) setValidationNote('');
+            }}
+            placeholder="Exact words copied from client message"
+            className="h-9 w-full border-b border-rule bg-transparent px-1 font-mono text-xs text-ink focus:border-ink focus:outline-none"
+          />
+          {evidence.trim() && (
+            <span
+              className={`inline-block text-[11px] ${
+                evidenceMatchesSource ? 'text-confirmed' : 'text-unclear'
+              }`}
+            >
+              {evidenceMatchesSource
+                ? 'Matched verbatim in original request'
+                : 'Not found verbatim — will not be saved as original evidence'}
+            </span>
+          )}
+        </label>
+      ) : (
+        <div className="space-y-1 rounded border border-rule bg-paper px-3 py-2">
+          <span className="text-[11px] font-medium text-muted">
+            Original request evidence (read-only)
+          </span>
+          {existingQuotes.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {existingQuotes.map((q, idx) => (
+                <code
+                  key={`ro-q-${idx}`}
+                  className="rounded border border-rule bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink"
+                >
+                  “{q}”
+                </code>
+              ))}
+            </div>
+          ) : (
+            <p className="font-mono text-[11px] text-subtle italic">
+              None in original request
+            </p>
+          )}
+        </div>
+      )}
 
       <label className="block space-y-1">
-        <span className="text-[11px] font-medium text-muted">Notes</span>
+        <span className="text-[11px] font-medium text-muted">Requirement Description</span>
         <textarea
           rows={2}
           value={summary}
           onChange={(event) => setSummary(event.target.value)}
+          placeholder="Describe what is required…"
           className="w-full resize-y border-b border-rule bg-transparent px-1 py-1.5 text-sm text-ink focus:border-ink focus:outline-none"
         />
       </label>
 
-      {status === 'confirmed' && !evidenceMatchesSource && (
+      <label className="block space-y-1">
+        <span className="text-[11px] font-medium text-muted">Notes (reviewer annotations)</span>
+        <textarea
+          rows={2}
+          value={notes}
+          onChange={(event) => setNotes(event.target.value)}
+          placeholder="Optional internal notes or review comments…"
+          className="w-full resize-y border-b border-rule bg-transparent px-1 py-1.5 text-sm text-ink focus:border-ink focus:outline-none"
+        />
+      </label>
+
+      {status === 'confirmed' && !evidenceMatchesSource && !hasClientClarification && (
         <label className="flex items-start gap-2 bg-unclear-bg px-3 py-2 text-xs text-unclear">
           <input
             type="checkbox"
@@ -243,7 +313,7 @@ function ItemEditor({
           className="inline-flex h-8 items-center gap-1.5 rounded-md bg-ink px-3.5 text-xs font-medium text-white hover:bg-[#2E2A27]"
         >
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{isNew ? 'Add' : 'Save'}</span>
+          <span>{isNew ? 'Add requirement' : 'Save'}</span>
         </button>
       </div>
     </form>
@@ -252,18 +322,35 @@ function ItemEditor({
 
 export function ExtractedItemsTab({
   items,
+  questions = [],
+  clarificationHistory = [],
+  resolvedClarifications = [],
   originalMessage,
+  activeFilter,
+  onFilterChange,
   activeItemId,
   pulsedItemId = null,
   onSelectItem,
+  onLocateEvidence,
   onHoverItem,
   onUpdateItem,
   onAddItem,
   onDeleteItem,
+  onAcceptBackendUpdate,
+  onDismissConflict,
+  onOpenQuestionForItem,
 }) {
-  const [filter, setFilter] = useState('all');
+  const [internalFilter, setInternalFilter] = useState('all');
   const [editingId, setEditingId] = useState(null);
   const [isAdding, setIsAdding] = useState(false);
+
+  const filter = activeFilter ?? internalFilter;
+  const setFilter = (nextFilter) => {
+    setInternalFilter(nextFilter);
+    if (onFilterChange) {
+      onFilterChange(nextFilter);
+    }
+  };
 
   const counts = useMemo(() => {
     const result = { all: items.length, confirmed: 0, unclear: 0, missing: 0 };
@@ -335,7 +422,7 @@ export function ExtractedItemsTab({
             className="inline-flex h-7 items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-ink"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add field</span>
+            <span>Add requirement</span>
           </button>
         )}
       </div>
@@ -399,14 +486,110 @@ export function ExtractedItemsTab({
                   const meta = STATUS_META[item.status] || STATUS_META.unclear;
                   const isActive = item.id === activeItemId;
                   const isPulsed = item.id === pulsedItemId;
-                  const hasEvidence = Boolean(item.evidence && item.evidence.trim());
+                  const quotes =
+                    Array.isArray(item.evidenceQuotes) && item.evidenceQuotes.length > 0
+                      ? item.evidenceQuotes
+                      : item.evidence && item.evidence.trim()
+                        ? [item.evidence.trim()]
+                        : [];
+                  const hasEvidence = quotes.length > 0;
                   const isResolved = item.status === 'confirmed';
+
+                  const relatedOpenQuestions = questions.filter(
+                    (q) =>
+                      q.linkedItemId === item.id ||
+                      (item.sourceRequirementId &&
+                        q.linkedItemId === item.sourceRequirementId) ||
+                      q.sourceRequirementId === item.id
+                  );
+
+                  const historySource =
+                    clarificationHistory.length > 0
+                      ? clarificationHistory
+                      : resolvedClarifications;
+                  const relatedHistory = historySource.filter(
+                    (h) =>
+                      h.linkedItemId === item.id ||
+                      h.sourceRequirementId === item.id ||
+                      h.linkedRequirementId === item.id
+                  );
+
+                  const directClarifications = Array.isArray(item.clarificationEvidence)
+                    ? item.clarificationEvidence
+                    : [];
+
+                  // Merge direct clarification_evidence with any session history records
+                  // not already represented, keeping original quotes strictly separate.
+                  const mergedClarificationEntries = [];
+                  const seenClarificationKeys = new Set();
+                  for (const ce of directClarifications) {
+                    const key = `${ce.questionId || ''}:${(ce.answer || '').trim().toLowerCase()}`;
+                    seenClarificationKeys.add(key);
+                    mergedClarificationEntries.push({
+                      questionId: ce.questionId || null,
+                      questionText: ce.question || '',
+                      answer: ce.answer || '',
+                      resolved: true,
+                      status: 'answered',
+                      answeredAt: ce.answeredAt || null,
+                    });
+                  }
+                  for (const h of relatedHistory) {
+                    const key = `${h.questionId || ''}:${(h.answer || '').trim().toLowerCase()}`;
+                    if (seenClarificationKeys.has(key)) continue;
+                    seenClarificationKeys.add(key);
+                    mergedClarificationEntries.push(h);
+                  }
+
+                  const hasClientClarification = mergedClarificationEntries.some(
+                    (entry) => entry.resolved
+                  );
+                  const latestPendingFollowUp = relatedHistory.find(
+                    (h) => !h.resolved && h.status === 'needs_follow_up'
+                  );
+
+                  let resolutionLabel = 'Confirmed in original request';
+                  if (item.status === 'confirmed') {
+                    if (hasClientClarification && hasEvidence) {
+                      resolutionLabel = 'Confirmed (original quote + client clarification)';
+                    } else if (hasClientClarification) {
+                      resolutionLabel = 'Confirmed via client clarification';
+                    } else if (item.userConfirmed && !hasEvidence) {
+                      resolutionLabel = 'Verified by reviewer';
+                    }
+                  } else if (item.status === 'unclear') {
+                    resolutionLabel = latestPendingFollowUp
+                      ? 'Needs follow-up'
+                      : 'Awaiting clarification';
+                  } else {
+                    resolutionLabel = latestPendingFollowUp
+                      ? 'Needs follow-up'
+                      : 'Missing from original request';
+                  }
+
+                  const fallbackQuestionText =
+                    relatedOpenQuestions.length === 0 && mergedClarificationEntries.length === 0
+                      ? item.suggestedQuestion || item.clarificationQuestion || null
+                      : null;
+
+                  const hasOpenQuestion =
+                    item.status !== 'confirmed' && relatedOpenQuestions.length > 0;
+
+                  const handleLocateClick = (event) => {
+                    if (event) event.stopPropagation();
+                    if (!hasEvidence) return;
+                    if (onLocateEvidence) {
+                      onLocateEvidence(item.id);
+                    } else {
+                      onSelectItem(isActive ? null : item.id);
+                    }
+                  };
 
                   return (
                     <article
                       key={item.id}
                       id={`extracted-${item.id}`}
-                      onClick={() => hasEvidence && onSelectItem(isActive ? null : item.id)}
+                      onClick={() => hasEvidence && handleLocateClick()}
                       onMouseEnter={() => hasEvidence && onHoverItem(item.id)}
                       onMouseLeave={() => hasEvidence && onHoverItem(null)}
                       className={`group border-l-2 py-4 pl-4 pr-1 transition-colors duration-200 ${
@@ -419,9 +602,19 @@ export function ExtractedItemsTab({
                             <span className="font-sans text-[11px] font-medium tracking-[0.04em] text-subtle uppercase">
                               {item.category}
                             </span>
-                            {item.source === 'user' && (
-                              <span className="text-[10px] font-medium text-muted">
-                                Edited
+                            {(item.manuallyEdited || (item.source === 'user' && !item.manuallyAdded)) && (
+                              <span className="rounded bg-paper-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink">
+                                Manually edited
+                              </span>
+                            )}
+                            {item.manuallyAdded && (
+                              <span className="rounded bg-paper-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink">
+                                Added
+                              </span>
+                            )}
+                            {hasClientClarification && (
+                              <span className="text-[10px] font-medium text-confirmed">
+                                Clarified
                               </span>
                             )}
                           </div>
@@ -463,7 +656,7 @@ export function ExtractedItemsTab({
                         </div>
                       </div>
 
-                      <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                         <span
                           className={
                             isResolved
@@ -475,17 +668,66 @@ export function ExtractedItemsTab({
                             ? item.value || item.evidence || 'Confirmed'
                             : item.value || 'To be confirmed'}
                         </span>
-
-                        {hasEvidence ? (
-                          <code className="font-mono text-[12px] text-muted">
-                            “{item.evidence}”
-                          </code>
-                        ) : item.userConfirmed ? (
-                          <span className="font-mono text-[11px] text-confirmed">
-                            Verified by reviewer
-                          </span>
-                        ) : null}
+                        <span className="text-rule-strong">·</span>
+                        <span className="text-[11px] text-subtle">
+                          Resolution: <span className="font-medium text-muted">{resolutionLabel}</span>
+                        </span>
                       </div>
+
+                      {item.summary && (
+                        <p className="mt-2 text-[13px] leading-relaxed text-muted">
+                          {item.summary}
+                        </p>
+                      )}
+
+                      {item.notes && (
+                        <p className="mt-1.5 rounded bg-paper-subtle px-2.5 py-1.5 text-xs text-ink">
+                          <span className="font-medium text-muted">Note:</span> {item.notes}
+                        </p>
+                      )}
+
+                      {item.hasConflict && item.conflictInfo && (
+                        <div
+                          onClick={(event) => event.stopPropagation()}
+                          className="mt-2.5 space-y-2 rounded border border-unclear-border bg-unclear-bg p-3 text-xs"
+                        >
+                          <div className="flex items-center gap-1.5 font-medium text-unclear">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              Clarification updated this requirement ({item.conflictInfo.conflictingFields.join(', ')}) — your manual edit was preserved.
+                            </span>
+                          </div>
+                          {item.conflictInfo.backendSummary && (
+                            <p className="text-muted">
+                              <span className="font-medium text-ink">Backend update:</span>{' '}
+                              {item.conflictInfo.backendSummary}{' '}
+                              <span className="font-mono text-[11px]">
+                                ({item.conflictInfo.backendStatus})
+                              </span>
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {onDismissConflict && (
+                              <button
+                                type="button"
+                                onClick={() => onDismissConflict(item.id)}
+                                className="rounded border border-rule-strong bg-surface px-2.5 py-1 text-[11px] font-medium text-ink hover:border-ink"
+                              >
+                                Keep my edit
+                              </button>
+                            )}
+                            {onAcceptBackendUpdate && (
+                              <button
+                                type="button"
+                                onClick={() => onAcceptBackendUpdate(item.id)}
+                                className="rounded bg-ink px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2E2A27]"
+                              >
+                                Accept backend update
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       {item.downgradedFromConfirmed && (
                         <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-unclear">
@@ -501,10 +743,100 @@ export function ExtractedItemsTab({
                         </p>
                       )}
 
-                      {item.summary && (
-                        <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-                          {item.summary}
-                        </p>
+                      {/* Original Request Evidence (strictly separated from client clarification answers) */}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs">
+                        <span className="text-[11px] font-semibold tracking-[0.03em] text-subtle uppercase">
+                          Original quote:
+                        </span>
+                        {hasEvidence ? (
+                          <>
+                            {quotes.map((quote, qIndex) => (
+                              <button
+                                key={`${item.id}-q-${qIndex}`}
+                                type="button"
+                                onClick={handleLocateClick}
+                                title="Locate quotation in original client message"
+                                className="inline-flex items-center gap-1 rounded border border-rule bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink transition-colors hover:border-ink"
+                              >
+                                <span>“{quote}”</span>
+                                <LocateFixed className="h-2.5 w-2.5 text-subtle" aria-hidden="true" />
+                              </button>
+                            ))}
+                          </>
+                        ) : item.userConfirmed ? (
+                          <span className="font-mono text-[11px] text-confirmed">
+                            Verified directly by reviewer
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[11px] text-subtle italic">
+                            None in original request
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Clarification Traceability (related questions & client answers) */}
+                      {(mergedClarificationEntries.length > 0 ||
+                        relatedOpenQuestions.length > 0 ||
+                        fallbackQuestionText) && (
+                        <div className="mt-3 space-y-2 border-l-2 border-rule-strong pl-3 text-xs">
+                          {mergedClarificationEntries.map((ce, idx) => (
+                            <div key={`${item.id}-ce-${idx}`} className="space-y-0.5">
+                              {ce.questionText && (
+                                <p className="text-muted">
+                                  <span className="font-mono text-[10px] font-medium text-subtle">
+                                    {ce.questionId ? `[${ce.questionId}] ` : ''}
+                                  </span>
+                                  <span className="font-medium text-ink">Question:</span>{' '}
+                                  {ce.questionText}
+                                </p>
+                              )}
+                              <p className={ce.resolved ? 'text-confirmed' : 'text-unclear'}>
+                                <span className="font-medium">Client answer:</span> “{ce.answer}”
+                                <span className="mx-1.5 text-subtle">·</span>
+                                <span className="text-[11px]">
+                                  {ce.resolved
+                                    ? 'Resolved'
+                                    : ce.status === 'needs_follow_up'
+                                      ? 'Needs follow-up'
+                                      : 'Unresolved'}
+                                </span>
+                              </p>
+                            </div>
+                          ))}
+
+                          {relatedOpenQuestions.map((q) => (
+                            <div key={`${item.id}-oq-${q.id}`} className="space-y-0.5">
+                              <p className="text-muted">
+                                <span className="font-mono text-[10px] font-medium text-subtle">
+                                  [{q.id} · {q.priority}]
+                                </span>{' '}
+                                <span className="font-medium text-ink">Pending question:</span>{' '}
+                                {q.question}
+                              </p>
+                            </div>
+                          ))}
+
+                          {fallbackQuestionText && (
+                            <p className="text-muted">
+                              <span className="font-medium text-ink">Suggested question:</span>{' '}
+                              {fallbackQuestionText}
+                            </p>
+                          )}
+
+                          {hasOpenQuestion && onOpenQuestionForItem && (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onOpenQuestionForItem(item);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-ink underline decoration-rule-strong underline-offset-4 transition-colors hover:decoration-ink"
+                            >
+                              <span>Answer clarification question</span>
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </article>
                   );

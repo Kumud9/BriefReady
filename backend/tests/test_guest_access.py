@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from google.genai import errors as genai_errors
 
+from ai import config as ai_config
 from ai import extraction
 from ai.clarifications import default_session_store
 from ai.schemas import (
@@ -352,3 +354,166 @@ def test_guest_rate_limiting_enforced(monkeypatch) -> None:
     assert limited.status_code == 429
     assert limited.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
     assert int(limited.headers.get("Retry-After", "0")) >= 1
+
+
+def test_generate_brief_error_mappings(monkeypatch) -> None:
+    # 1. Invalid short request -> 422 VALIDATION_ERROR
+    short_res = client.post("/api/generate-brief", json={"project_request": "hi"})
+    assert short_res.status_code == 422
+    assert short_res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    # 2. Missing GEMINI_API_KEY -> 503 AI_CONFIG_ERROR
+    monkeypatch.setattr(extraction, "client", None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ai_config.settings, "GEMINI_API_KEY", None)
+    missing_cfg = client.post(
+        "/api/generate-brief",
+        json={"project_request": "Build a modern website quickly."},
+    )
+    assert missing_cfg.status_code == 503
+    assert missing_cfg.json()["error"]["code"] == "AI_CONFIG_ERROR"
+    assert "GEMINI_API_KEY" in missing_cfg.json()["error"]["message"]
+
+    # 3. Gemini timeout -> 504 AI_TIMEOUT
+    class TimeoutModels:
+        def generate_content(self, **kwargs):
+            raise TimeoutError("Timed out")
+
+    monkeypatch.setattr(extraction, "get_client", lambda: SimpleNamespace(models=TimeoutModels()))
+    timeout_res = client.post(
+        "/api/generate-brief",
+        json={"project_request": "Build a modern website quickly."},
+    )
+    assert timeout_res.status_code == 504
+    assert timeout_res.json()["error"]["code"] == "AI_TIMEOUT"
+
+    # 4. Gemini 429 rate limit -> 429 AI_RATE_LIMITED
+    class RateLimitModels:
+        def generate_content(self, **kwargs):
+            raise genai_errors.APIError(
+                429,
+                {"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+            )
+
+    monkeypatch.setattr(extraction, "get_client", lambda: SimpleNamespace(models=RateLimitModels()))
+    rl_res = client.post(
+        "/api/generate-brief",
+        json={"project_request": "Build a modern website quickly."},
+    )
+    assert rl_res.status_code == 429
+    assert rl_res.json()["error"]["code"] == "AI_RATE_LIMITED"
+
+    # 5. Gemini 401 auth failure -> 503 AI_CONFIG_ERROR
+    class AuthFailModels:
+        def generate_content(self, **kwargs):
+            raise genai_errors.APIError(
+                401,
+                {"error": {"code": 401, "message": "Invalid API key", "status": "UNAUTHENTICATED"}},
+            )
+
+    monkeypatch.setattr(extraction, "get_client", lambda: SimpleNamespace(models=AuthFailModels()))
+    auth_fail = client.post(
+        "/api/generate-brief",
+        json={"project_request": "Build a modern website quickly."},
+    )
+    assert auth_fail.status_code == 503
+    assert auth_fail.json()["error"]["code"] == "AI_CONFIG_ERROR"
+
+    # 6. Unexpected backend failure -> 502 AI_ERROR
+    class BrokenModels:
+        def generate_content(self, **kwargs):
+            raise RuntimeError("Unexpected upstream error")
+
+    monkeypatch.setattr(extraction, "get_client", lambda: SimpleNamespace(models=BrokenModels()))
+    broken_res = client.post(
+        "/api/generate-brief",
+        json={"project_request": "Build a modern website quickly."},
+    )
+    assert broken_res.status_code == 502
+    assert broken_res.json()["error"]["code"] == "AI_ERROR"
+
+
+def test_payment_integration_clarification_traceability_and_evidence_separation(monkeypatch) -> None:
+    raw_request = "Build an online store with payment integration and fast checkout."
+    analysis = ProjectAnalysis(
+        project_summary="Build an online store with payment integration and fast checkout.",
+        requirements=[
+            Requirement(
+                name="Payment integration",
+                description="Support online payment processing during checkout.",
+                category="integration",
+                status="unclear",
+                evidence=[Evidence(quote="payment integration")],
+                priority="high",
+                clarification_question="Which payment provider should be used?",
+            ),
+        ],
+    )
+    mock_client = _mock_gemini_client_from_analysis(analysis)
+    monkeypatch.setattr(extraction, "get_client", lambda: mock_client)
+
+    gen_res = client.post("/api/generate-brief", json={"project_request": raw_request})
+    assert gen_res.status_code == 200
+    initial = gen_res.json()
+    sid = initial["session_id"]
+    token = initial["guest_token"]
+
+    assert len(initial["unclear_requirements"]) == 1
+    assert initial["unclear_requirements"][0]["original_evidence"] == [{"quote": "payment integration"}]
+    assert len(initial["clarification_questions"]) == 1
+    q = initial["clarification_questions"][0]
+    assert q["question"] == "Which payment provider should be used?"
+
+    # Vague answer must NOT resolve or promote the requirement
+    vague = client.post(
+        "/api/clarifications/answer",
+        json={"session_id": sid, "question_id": q["id"], "answer": "any provider"},
+        headers={"X-Guest-Token": token},
+    )
+    assert vague.status_code == 200
+    assert vague.json()["status"] == "needs_follow_up"
+    assert vague.json()["resolved"] is False
+
+    still_unclear = client.post(
+        "/api/generate-brief/updated",
+        json={"session_id": sid},
+        headers={"X-Guest-Token": token},
+    ).json()
+    assert len(still_unclear["confirmed_requirements"]) == 0
+    assert len(still_unclear["unclear_requirements"]) == 1
+
+    # Concrete answer "Use Stripe." resolves and promotes per backend evidence rules
+    concrete = client.post(
+        "/api/clarifications/answer",
+        json={"session_id": sid, "question_id": q["id"], "answer": "Use Stripe."},
+        headers={"X-Guest-Token": token},
+    )
+    assert concrete.status_code == 200
+    ans_data = concrete.json()
+    assert ans_data["status"] == "answered"
+    assert ans_data["resolved"] is True
+    assert ans_data["answer"] == "Use Stripe."
+
+    updated = client.post(
+        "/api/generate-brief/updated",
+        json={"session_id": sid},
+        headers={"X-Guest-Token": token},
+    ).json()
+
+    # Resolved question removed from pending list, retained in history
+    assert updated["clarification_questions"] == []
+    assert len(updated["resolved_clarifications"]) == 1
+    assert updated["resolved_clarifications"][0]["question_id"] == q["id"]
+    assert updated["resolved_clarifications"][0]["answer"] == "Use Stripe."
+    assert len(updated["clarification_history"]) == 2
+
+    # Original quotation preserved separately from clarification evidence
+    assert len(updated["confirmed_requirements"]) == 1
+    payment_req = updated["confirmed_requirements"][0]
+    assert payment_req["name"] == "Payment integration"
+    assert payment_req["evidence"] == [{"quote": "payment integration"}]
+    assert len(payment_req["clarification_evidence"]) == 1
+    assert payment_req["clarification_evidence"][0]["question_id"] == q["id"]
+    assert payment_req["clarification_evidence"][0]["question"] == vague.json()["follow_up_question"]
+    assert payment_req["clarification_evidence"][0]["answer"] == "Use Stripe."
+    assert updated["clarification_history"][0]["original_question"] == "Which payment provider should be used?"
